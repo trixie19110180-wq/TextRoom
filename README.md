@@ -9,11 +9,13 @@ A GitHub- and Render-ready chat room app with:
 - full searchable emoji picker
 - emoji reactions on messages
 - replies
+- safe inline formatting for `*italic*`, `**bold**`, `` `code` ``, and `~~strike~~`
 - edit and delete for your own text messages
+- single-choice and multiple-choice polls that can auto-end at a chosen voter count
 - people drawer/sidebar so online users are always quick to find
 - built-in sticker pack
 - GIF URL sharing
-- separate photo uploads
+- photo attachments sent from the main composer with optional captions
 - file, image, audio, GIF, and video uploads with previews and progress feedback
 
 ## Run locally

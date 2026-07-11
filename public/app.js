@@ -9,6 +9,7 @@ const state = {
   toolsOpen: false,
   replyTo: null,
   reactionTargetId: "",
+  selectedPhoto: null,
   theme: "dark"
 };
 
@@ -50,8 +51,12 @@ const emojiPicker = document.querySelector("#emojiPicker");
 const stickerGrid = document.querySelector("#stickerGrid");
 const gifForm = document.querySelector("#gifForm");
 const gifInput = document.querySelector("#gifInput");
-const photoForm = document.querySelector("#photoForm");
 const photoInput = document.querySelector("#photoInput");
+const clearPhotoButton = document.querySelector("#clearPhotoButton");
+const pollForm = document.querySelector("#pollForm");
+const pollQuestionInput = document.querySelector("#pollQuestionInput");
+const pollTargetInput = document.querySelector("#pollTargetInput");
+const pollMultipleChoiceInput = document.querySelector("#pollMultipleChoiceInput");
 const uploadForm = document.querySelector("#uploadForm");
 const fileInput = document.querySelector("#fileInput");
 const uploadStatus = document.querySelector("#uploadStatus");
@@ -60,6 +65,10 @@ const replyComposer = document.querySelector("#replyComposer");
 const replyToName = document.querySelector("#replyToName");
 const replyToSummary = document.querySelector("#replyToSummary");
 const cancelReplyButton = document.querySelector("#cancelReplyButton");
+const photoAttachment = document.querySelector("#photoAttachment");
+const photoAttachmentPreview = document.querySelector("#photoAttachmentPreview");
+const photoAttachmentName = document.querySelector("#photoAttachmentName");
+const removeAttachedPhotoButton = document.querySelector("#removeAttachedPhotoButton");
 const themeButtons = document.querySelectorAll(".theme-button");
 
 init();
@@ -161,9 +170,16 @@ function bindEvents() {
     sendGif();
   });
 
-  photoForm.addEventListener("submit", (event) => {
+  photoInput.addEventListener("change", () => {
+    attachSelectedPhoto(photoInput.files?.[0]);
+  });
+
+  clearPhotoButton.addEventListener("click", clearSelectedPhoto);
+  removeAttachedPhotoButton.addEventListener("click", clearSelectedPhoto);
+
+  pollForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    uploadSelectedFile(photoInput, "photo");
+    sendPoll();
   });
 
   uploadForm.addEventListener("submit", (event) => {
@@ -255,14 +271,39 @@ function resetToJoin() {
   typingLine.textContent = "";
   closePeopleDrawer();
   clearReplyTarget();
+  clearSelectedPhoto();
   chatView.classList.add("hidden");
   joinView.classList.remove("hidden");
   usernameInput.focus();
 }
 
-function sendTextMessage() {
+async function sendTextMessage() {
   const text = messageInput.value.trim();
-  if (!text) {
+  const selectedPhoto = state.selectedPhoto;
+
+  if (!text && !selectedPhoto) {
+    return;
+  }
+
+  if (selectedPhoto) {
+    try {
+      const file = await uploadFileWithProgress(selectedPhoto.file);
+      file.caption = text;
+      socket.emit("message:create", { type: "file", file, replyToId: state.replyTo?.id }, (reply) => {
+        if (!reply?.ok) {
+          showStatus(reply?.error || "Could not send photo.", true);
+          return;
+        }
+
+        messageInput.value = "";
+        autoResizeTextarea();
+        clearSelectedPhoto();
+        clearReplyTarget();
+        socket.emit("typing:update", { isTyping: false });
+      });
+    } catch (error) {
+      showStatus(error.message, true);
+    }
     return;
   }
 
@@ -276,6 +317,31 @@ function sendTextMessage() {
     autoResizeTextarea();
     clearReplyTarget();
     socket.emit("typing:update", { isTyping: false });
+  });
+}
+
+function sendPoll() {
+  const question = pollQuestionInput.value.trim();
+  const options = Array.from(document.querySelectorAll(".poll-option-input"))
+    .map((input) => input.value.trim())
+    .filter(Boolean);
+  const targetVotes = Number.parseInt(pollTargetInput.value, 10);
+  const multiple = pollMultipleChoiceInput.checked;
+
+  socket.emit("message:create", {
+    type: "poll",
+    poll: { question, options, targetVotes, multiple },
+    replyToId: state.replyTo?.id
+  }, (reply) => {
+    if (!reply?.ok) {
+      showStatus(reply?.error || "Could not create poll.", true);
+      return;
+    }
+
+    pollForm.reset();
+    pollTargetInput.value = "5";
+    clearReplyTarget();
+    toggleTools(false);
   });
 }
 
@@ -332,6 +398,48 @@ async function uploadSelectedFile(input, kind) {
     });
   } catch (error) {
     showStatus(error.message, true);
+  }
+}
+
+function attachSelectedPhoto(file) {
+  if (!file) {
+    clearSelectedPhoto();
+    return;
+  }
+
+  if (!file.type.startsWith("image/")) {
+    showStatus("Choose an image file.", true);
+    clearSelectedPhoto();
+    return;
+  }
+
+  if (file.size > MAX_UPLOAD_BYTES) {
+    showStatus(`Uploads are limited to ${formatBytes(MAX_UPLOAD_BYTES)}.`, true);
+    clearSelectedPhoto();
+    return;
+  }
+
+  clearSelectedPhoto(false);
+  const previewUrl = URL.createObjectURL(file);
+  state.selectedPhoto = { file, previewUrl };
+  photoAttachmentPreview.src = previewUrl;
+  photoAttachmentName.textContent = file.name;
+  photoAttachment.classList.remove("hidden");
+  showStatus("Photo attached. Press send when ready.");
+  toggleTools(false);
+  messageInput.focus();
+}
+
+function clearSelectedPhoto(resetInput = true) {
+  if (state.selectedPhoto?.previewUrl) {
+    URL.revokeObjectURL(state.selectedPhoto.previewUrl);
+  }
+  state.selectedPhoto = null;
+  photoAttachmentPreview.removeAttribute("src");
+  photoAttachmentName.textContent = "";
+  photoAttachment.classList.add("hidden");
+  if (resetInput) {
+    photoInput.value = "";
   }
 }
 
@@ -442,6 +550,10 @@ function handleMessageClick(event) {
   if (action === "delete") {
     sendDelete(message.id);
   }
+
+  if (action === "poll-vote") {
+    sendPollVote(message.id, button.dataset.optionId);
+  }
 }
 
 function buildStickerPicker() {
@@ -505,6 +617,7 @@ function buildMessageElement(message) {
   bubble.className = "message-bubble";
 
   name.textContent = message.username;
+  name.className = "sender-name";
   name.style.color = message.userColor || "inherit";
   time.textContent = formatTime(message.createdAt);
   time.dateTime = message.createdAt;
@@ -546,9 +659,7 @@ function buildReplyPreview(replyTo) {
 
 function buildMessageContent(message) {
   if (message.type === "text") {
-    const text = document.createElement("div");
-    text.textContent = message.text;
-    return text;
+    return renderFormattedText(message.text);
   }
 
   if (message.type === "sticker") {
@@ -574,7 +685,19 @@ function buildMessageContent(message) {
     return renderFile(message.file);
   }
 
+  if (message.type === "poll") {
+    return renderPoll(message);
+  }
+
   return document.createTextNode("");
+}
+
+function sendPollVote(messageId, optionId) {
+  socket.emit("poll:vote", { messageId, optionId }, (reply) => {
+    if (!reply?.ok) {
+      showStatus(reply?.error || "Could not vote.", true);
+    }
+  });
 }
 
 function buildMessageActions(message) {
@@ -637,6 +760,10 @@ function renderFile(file) {
   link.rel = "noreferrer";
   link.textContent = `${file.name} (${formatBytes(file.size)})`;
 
+  if (file.caption) {
+    wrapper.append(renderFormattedText(file.caption));
+  }
+
   if (file.mediaType === "image") {
     const image = document.createElement("img");
     image.src = file.url;
@@ -665,6 +792,64 @@ function renderFile(file) {
 
   wrapper.append(link);
   return wrapper;
+}
+
+function renderPoll(message) {
+  const poll = message.poll;
+  const wrapper = document.createElement("div");
+  const question = document.createElement("div");
+  const mode = document.createElement("div");
+  const totalVotes = poll.totalVotes || 0;
+  const targetVotes = poll.targetVotes || 1;
+  const optionCounts = countPollOptions(poll);
+  const currentVotes = getCurrentUserPollVotes(poll);
+
+  wrapper.className = "poll-card";
+  question.className = "poll-question";
+  question.append(renderFormattedText(poll.question));
+  mode.className = "poll-mode";
+  mode.textContent = `${poll.multiple ? "Multiple choice" : "Single choice"} · ${totalVotes}/${targetVotes} voters${poll.closed ? " · ended" : ""}`;
+  wrapper.append(question, mode);
+
+  poll.options.forEach((option) => {
+    const count = optionCounts.get(option.id) || 0;
+    const percent = totalVotes ? Math.round((count / totalVotes) * 100) : 0;
+    const optionButton = document.createElement("button");
+    const fill = document.createElement("span");
+    const label = document.createElement("span");
+    const result = document.createElement("span");
+
+    optionButton.className = currentVotes.includes(option.id) ? "poll-option selected" : "poll-option";
+    optionButton.type = "button";
+    optionButton.dataset.action = "poll-vote";
+    optionButton.dataset.optionId = option.id;
+    optionButton.disabled = Boolean(poll.closed);
+    fill.className = "poll-fill";
+    fill.style.width = `${percent}%`;
+    label.className = "poll-label";
+    label.textContent = option.label;
+    result.className = "poll-result";
+    result.textContent = `${count} · ${percent}%`;
+    optionButton.append(fill, label, result);
+    wrapper.append(optionButton);
+  });
+
+  return wrapper;
+}
+
+function countPollOptions(poll) {
+  const counts = new Map();
+  Object.values(poll.votes || {}).forEach((optionIds) => {
+    (Array.isArray(optionIds) ? optionIds : [optionIds]).forEach((optionId) => {
+      counts.set(optionId, (counts.get(optionId) || 0) + 1);
+    });
+  });
+  return counts;
+}
+
+function getCurrentUserPollVotes(poll) {
+  const votes = poll.votes?.[socket.id] || [];
+  return Array.isArray(votes) ? votes : [votes];
 }
 
 function isOwnMessage(message) {
@@ -718,9 +903,57 @@ function summarizeMessage(message) {
     return message.gif?.title || "GIF";
   }
   if (message.type === "file") {
-    return message.file?.name || "File";
+    return message.file?.caption || message.file?.name || "File";
+  }
+  if (message.type === "poll") {
+    return `Poll: ${message.poll?.question || "Question"}`;
   }
   return "Message";
+}
+
+function renderFormattedText(text) {
+  const container = document.createElement("div");
+  container.className = "formatted-text";
+  appendFormattedText(container, String(text || ""));
+  return container;
+}
+
+function appendFormattedText(parent, text) {
+  const pattern = /(\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|_[^_\n]+_|`[^`\n]+`|~~[^~\n]+~~)/g;
+  let lastIndex = 0;
+  let match;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+
+    const token = match[0];
+    let element;
+    let content;
+
+    if (token.startsWith("**") || token.startsWith("__")) {
+      element = document.createElement("strong");
+      content = token.slice(2, -2);
+    } else if (token.startsWith("*") || token.startsWith("_")) {
+      element = document.createElement("em");
+      content = token.slice(1, -1);
+    } else if (token.startsWith("`")) {
+      element = document.createElement("code");
+      content = token.slice(1, -1);
+    } else {
+      element = document.createElement("s");
+      content = token.slice(2, -2);
+    }
+
+    element.textContent = content;
+    parent.append(element);
+    lastIndex = pattern.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    parent.append(document.createTextNode(text.slice(lastIndex)));
+  }
 }
 
 function insertIntoMessage(text) {

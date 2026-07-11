@@ -22,6 +22,9 @@ const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 * 1024
 const MAX_HISTORY = 100;
 const MAX_MESSAGE_LENGTH = 2000;
 const MAX_REACTION_LENGTH = 24;
+const MAX_POLL_OPTIONS = 8;
+const MAX_POLL_OPTION_LENGTH = 80;
+const MAX_POLL_QUESTION_LENGTH = 180;
 const ROOM_PATTERN = /^\d{6}$/;
 const USERNAME_PATTERN = /^[\p{L}\p{N}_ .-]{1,24}$/u;
 
@@ -225,6 +228,7 @@ io.on("connection", (socket) => {
     message.file = null;
     message.gif = null;
     message.sticker = null;
+    message.poll = null;
     message.reactions = {};
     io.to(room).emit("message:updated", message);
     sendReply(reply, { ok: true });
@@ -269,6 +273,64 @@ io.on("connection", (socket) => {
     message.updatedAt = new Date().toISOString();
     io.to(room).emit("message:updated", message);
     sendReply(reply, { ok: true, reactions: message.reactions });
+  });
+
+  socket.on("poll:vote", ({ messageId, optionId }, reply) => {
+    const room = socket.data.room;
+    const username = socket.data.username;
+    const voterId = socket.id;
+    const message = findMessage(room, messageId);
+    const cleanOptionId = String(optionId || "").trim();
+
+    if (!room || !username) {
+      sendReply(reply, { ok: false, error: "Join a room before voting." });
+      return;
+    }
+
+    if (!message || message.type !== "poll" || message.deleted) {
+      sendReply(reply, { ok: false, error: "Poll is not available." });
+      return;
+    }
+
+    if (message.poll.closed) {
+      sendReply(reply, { ok: false, error: "This poll has ended." });
+      return;
+    }
+
+    if (!message.poll.options.some((option) => option.id === cleanOptionId)) {
+      sendReply(reply, { ok: false, error: "Choose a poll option." });
+      return;
+    }
+
+    const votes = message.poll.votes || {};
+    const previousVotes = Array.isArray(votes[voterId]) ? votes[voterId] : [];
+
+    if (message.poll.multiple) {
+      if (previousVotes.includes(cleanOptionId)) {
+        const nextVotes = previousVotes.filter((id) => id !== cleanOptionId);
+        if (nextVotes.length) {
+          votes[voterId] = nextVotes;
+        } else {
+          delete votes[voterId];
+        }
+      } else {
+        votes[voterId] = [...previousVotes, cleanOptionId];
+      }
+    } else {
+      votes[voterId] = [cleanOptionId];
+    }
+
+    message.poll.votes = votes;
+    message.poll.totalVotes = Object.keys(votes).length;
+
+    if (message.poll.totalVotes >= message.poll.targetVotes) {
+      message.poll.closed = true;
+      message.poll.closedAt = new Date().toISOString();
+    }
+
+    message.updatedAt = new Date().toISOString();
+    io.to(room).emit("message:updated", message);
+    sendReply(reply, { ok: true });
   });
 
   socket.on("typing:update", ({ isTyping }) => {
@@ -426,6 +488,14 @@ function parseMessagePayload(payload = {}, room) {
     return { ok: true, message: withoutEmptyReply({ type, file, replyTo }) };
   }
 
+  if (type === "poll") {
+    const poll = normalizePoll(payload.poll);
+    if (!poll) {
+      return { ok: false, error: "Poll needs a question, at least 2 options, and a vote limit." };
+    }
+    return { ok: true, message: withoutEmptyReply({ type, poll, replyTo }) };
+  }
+
   return { ok: false, error: "Unsupported message type." };
 }
 
@@ -473,7 +543,11 @@ function summarizeMessage(message) {
   }
 
   if (message.type === "file") {
-    return message.file?.name || "File";
+    return message.file?.caption || message.file?.name || "File";
+  }
+
+  if (message.type === "poll") {
+    return `Poll: ${message.poll?.question || "Question"}`;
   }
 
   return "Message";
@@ -535,17 +609,63 @@ function normalizeFile(value = {}) {
   const mime = String(value.mime || "application/octet-stream").trim().slice(0, 100);
   const mediaType = getMediaType(mime);
   const size = Number(value.size || 0);
+  const caption = normalizeText(value.caption || "");
 
   if (!url.startsWith("/uploads/") || !name) {
     return null;
   }
 
-  return {
+  const file = {
     url,
     name,
     mime,
     mediaType,
     size: Number.isFinite(size) ? size : 0
+  };
+
+  if (caption) {
+    file.caption = caption;
+  }
+
+  return file;
+}
+
+function normalizePoll(value = {}) {
+  const question = String(value.question || "").replace(/\s+/g, " ").trim().slice(0, MAX_POLL_QUESTION_LENGTH);
+  const rawOptions = Array.isArray(value.options) ? value.options : [];
+  const options = [];
+  const seen = new Set();
+
+  for (const option of rawOptions) {
+    const label = String(option || "").replace(/\s+/g, " ").trim().slice(0, MAX_POLL_OPTION_LENGTH);
+    const key = label.toLocaleLowerCase();
+    if (!label || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    options.push({
+      id: crypto.randomUUID(),
+      label
+    });
+    if (options.length === MAX_POLL_OPTIONS) {
+      break;
+    }
+  }
+
+  const targetVotes = Math.max(1, Math.min(999, Number.parseInt(value.targetVotes, 10) || 0));
+
+  if (!question || options.length < 2 || !targetVotes) {
+    return null;
+  }
+
+  return {
+    question,
+    options,
+    multiple: Boolean(value.multiple),
+    targetVotes,
+    totalVotes: 0,
+    votes: {},
+    closed: false
   };
 }
 

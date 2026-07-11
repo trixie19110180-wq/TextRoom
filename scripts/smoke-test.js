@@ -5,6 +5,8 @@ const room = "123456";
 const messageText = `smoke ${Date.now()}`;
 const replyText = `reply ${Date.now()}`;
 const editedText = `edited ${Date.now()}`;
+const pollQuestion = `poll ${Date.now()}`;
+const singlePollQuestion = `single poll ${Date.now()}`;
 
 async function main() {
   const alice = createClient("Alice");
@@ -50,7 +52,76 @@ async function main() {
     await emitWithAck(bob, "message:delete", { messageId: bobReply.id });
     await deleteReceivedByAlice;
 
-    console.log("Smoke test passed: join, reply, react, edit, delete, and live delivery work.");
+    const pollReceivedByBob = waitForEvent(bob, "message:new", (message) => {
+      return message.type === "poll" &&
+        message.poll.question === pollQuestion &&
+        message.poll.multiple === true &&
+        message.poll.targetVotes === 2;
+    });
+    await emitWithAck(alice, "message:create", {
+      type: "poll",
+      poll: {
+        question: pollQuestion,
+        options: ["Red", "Blue", "Green"],
+        targetVotes: 2,
+        multiple: true
+      }
+    });
+    const poll = await pollReceivedByBob;
+    const [red, blue] = poll.poll.options;
+
+    const aliceFirstVote = waitForEvent(alice, "message:updated", (message) => {
+      return message.id === poll.id && message.poll.votes[alice.id]?.includes(red.id);
+    });
+    await emitWithAck(alice, "poll:vote", { messageId: poll.id, optionId: red.id });
+    await aliceFirstVote;
+
+    const aliceSecondVote = waitForEvent(alice, "message:updated", (message) => {
+      return message.id === poll.id &&
+        message.poll.votes[alice.id]?.includes(red.id) &&
+        message.poll.votes[alice.id]?.includes(blue.id);
+    });
+    await emitWithAck(alice, "poll:vote", { messageId: poll.id, optionId: blue.id });
+    await aliceSecondVote;
+
+    const pollClosed = waitForEvent(alice, "message:updated", (message) => {
+      return message.id === poll.id && message.poll.closed === true && message.poll.totalVotes === 2;
+    });
+    await emitWithAck(bob, "poll:vote", { messageId: poll.id, optionId: red.id });
+    await pollClosed;
+
+    const singlePollReceived = waitForEvent(bob, "message:new", (message) => {
+      return message.type === "poll" &&
+        message.poll.question === singlePollQuestion &&
+        message.poll.multiple === false;
+    });
+    await emitWithAck(alice, "message:create", {
+      type: "poll",
+      poll: {
+        question: singlePollQuestion,
+        options: ["One", "Two"],
+        targetVotes: 2,
+        multiple: false
+      }
+    });
+    const singlePoll = await singlePollReceived;
+    const [one, two] = singlePoll.poll.options;
+
+    const singleFirstVote = waitForEvent(alice, "message:updated", (message) => {
+      return message.id === singlePoll.id && message.poll.votes[alice.id]?.[0] === one.id;
+    });
+    await emitWithAck(alice, "poll:vote", { messageId: singlePoll.id, optionId: one.id });
+    await singleFirstVote;
+
+    const singleReplaceVote = waitForEvent(alice, "message:updated", (message) => {
+      return message.id === singlePoll.id &&
+        message.poll.votes[alice.id]?.length === 1 &&
+        message.poll.votes[alice.id][0] === two.id;
+    });
+    await emitWithAck(alice, "poll:vote", { messageId: singlePoll.id, optionId: two.id });
+    await singleReplaceVote;
+
+    console.log("Smoke test passed: join, reply, react, edit, delete, poll, and live delivery work.");
   } finally {
     alice.disconnect();
     bob.disconnect();

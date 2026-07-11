@@ -80,6 +80,7 @@
                 <button class="drawer-tab" data-panel="stickerPanel" type="button">Stickers</button>
                 <button class="drawer-tab" data-panel="gifPanel" type="button">GIF</button>
                 <button class="drawer-tab" data-panel="photoPanel" type="button">Photo</button>
+                <button class="drawer-tab" data-panel="pollPanel" type="button">Poll</button>
                 <button class="drawer-tab" data-panel="filePanel" type="button">Files</button>
               </div>
 
@@ -99,9 +100,38 @@
               </div>
 
               <div class="drawer-panel hidden" id="photoPanel">
-                <form class="inline-form" id="photoForm">
+                <div class="inline-form">
                   <input id="photoInput" type="file" accept="image/*">
-                  <button class="secondary-button" type="submit">Send Photo</button>
+                  <button class="secondary-button" id="clearPhotoButton" type="button">Clear</button>
+                </div>
+              </div>
+
+              <div class="drawer-panel hidden" id="pollPanel">
+                <form class="poll-form" id="pollForm">
+                  <input id="pollQuestionInput" maxlength="180" placeholder="Poll question">
+                  <div class="poll-options">
+                    <input class="poll-option-input" maxlength="80" placeholder="Option 1">
+                    <input class="poll-option-input" maxlength="80" placeholder="Option 2">
+                    <input class="poll-option-input" maxlength="80" placeholder="Option 3">
+                    <input class="poll-option-input" maxlength="80" placeholder="Option 4">
+                  </div>
+                  <div class="choice-control" role="group" aria-label="Poll choice type">
+                    <label>
+                      <input id="pollSingleChoiceInput" name="pollChoiceType" type="radio" value="single" checked>
+                      <span>Single choice</span>
+                    </label>
+                    <label>
+                      <input id="pollMultipleChoiceInput" name="pollChoiceType" type="radio" value="multiple">
+                      <span>Multiple choice</span>
+                    </label>
+                  </div>
+                  <div class="poll-target-row">
+                    <label>
+                      <span>End after votes</span>
+                      <input id="pollTargetInput" type="number" min="1" max="999" value="5">
+                    </label>
+                    <button class="secondary-button" type="submit">Create Poll</button>
+                  </div>
                 </form>
               </div>
 
@@ -121,6 +151,16 @@
                   <p id="replyToSummary"></p>
                 </div>
                 <button class="icon-button compact" id="cancelReplyButton" type="button" aria-label="Cancel reply" title="Cancel reply">
+                  <i data-lucide="x" aria-hidden="true"></i>
+                </button>
+              </div>
+              <div class="photo-attachment hidden" id="photoAttachment">
+                <img id="photoAttachmentPreview" alt="">
+                <div>
+                  <span id="photoAttachmentName"></span>
+                  <p>Will send with your next message</p>
+                </div>
+                <button class="icon-button compact" id="removeAttachedPhotoButton" type="button" aria-label="Remove photo" title="Remove photo">
                   <i data-lucide="x" aria-hidden="true"></i>
                 </button>
               </div>
