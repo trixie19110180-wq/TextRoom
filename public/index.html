@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f6f2ea">
+    <title>Six Chat</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="join-view" id="joinView" aria-label="Join chat room">
+        <div class="brand-panel">
+          <div class="brand-mark" aria-hidden="true">6</div>
+          <div>
+            <h1>Six Chat</h1>
+            <p>Private rooms by six-digit code</p>
+          </div>
+        </div>
+
+        <form class="join-form" id="joinForm">
+          <label>
+            <span>Username</span>
+            <input id="usernameInput" name="username" autocomplete="nickname" maxlength="24" required placeholder="Your name">
+          </label>
+          <label>
+            <span>Room code</span>
+            <input id="roomInput" name="room" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="123456">
+          </label>
+          <button class="primary-button" type="submit">
+            <span>Join</span>
+            <i data-lucide="log-in" aria-hidden="true"></i>
+          </button>
+          <p class="form-error" id="joinError" role="alert"></p>
+        </form>
+      </section>
+
+      <section class="chat-view hidden" id="chatView" aria-label="Chat room">
+        <header class="room-bar">
+          <div class="room-identity">
+            <span class="room-code" id="roomCode">000000</span>
+            <span class="room-user" id="roomUser">Username</span>
+          </div>
+          <div class="room-actions">
+            <span class="online-pill" id="onlinePill">0 online</span>
+            <button class="icon-button" id="copyRoomButton" type="button" aria-label="Copy room code" title="Copy room code">
+              <i data-lucide="copy" aria-hidden="true"></i>
+            </button>
+            <button class="icon-button danger" id="leaveButton" type="button" aria-label="Leave room" title="Leave room">
+              <i data-lucide="log-out" aria-hidden="true"></i>
+            </button>
+          </div>
+        </header>
+
+        <div class="chat-grid">
+          <aside class="people-panel" aria-label="People online">
+            <h2>People</h2>
+            <div class="people-list" id="peopleList"></div>
+          </aside>
+
+          <section class="conversation" aria-label="Messages">
+            <div class="messages" id="messages"></div>
+            <div class="typing-line" id="typingLine" aria-live="polite"></div>
+
+            <div class="tool-drawer hidden" id="toolDrawer">
+              <div class="drawer-tabs" role="tablist" aria-label="Message tools">
+                <button class="drawer-tab active" data-panel="emojiPanel" type="button">Emoji</button>
+                <button class="drawer-tab" data-panel="stickerPanel" type="button">Stickers</button>
+                <button class="drawer-tab" data-panel="gifPanel" type="button">GIF</button>
+                <button class="drawer-tab" data-panel="filePanel" type="button">Files</button>
+              </div>
+
+              <div class="drawer-panel" id="emojiPanel">
+                <div class="emoji-grid" id="emojiGrid"></div>
+              </div>
+
+              <div class="drawer-panel hidden" id="stickerPanel">
+                <div class="sticker-grid" id="stickerGrid"></div>
+              </div>
+
+              <div class="drawer-panel hidden" id="gifPanel">
+                <form class="inline-form" id="gifForm">
+                  <input id="gifInput" type="url" placeholder="https://example.com/funny.gif">
+                  <button class="secondary-button" type="submit">Send GIF</button>
+                </form>
+              </div>
+
+              <div class="drawer-panel hidden" id="filePanel">
+                <form class="inline-form" id="uploadForm">
+                  <input id="fileInput" type="file" accept="image/*,video/*,audio/*,.pdf,.zip,.txt,.doc,.docx,.ppt,.pptx,.xls,.xlsx">
+                  <button class="secondary-button" type="submit">Upload</button>
+                </form>
+                <div class="upload-status" id="uploadStatus" role="status"></div>
+              </div>
+            </div>
+
+            <form class="composer" id="messageForm">
+              <button class="icon-button" id="toolsButton" type="button" aria-label="Open message tools" title="Open message tools">
+                <i data-lucide="plus" aria-hidden="true"></i>
+              </button>
+              <textarea id="messageInput" rows="1" maxlength="2000" placeholder="Message"></textarea>
+              <button class="primary-icon-button" type="submit" aria-label="Send message" title="Send message">
+                <i data-lucide="send" aria-hidden="true"></i>
+              </button>
+            </form>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

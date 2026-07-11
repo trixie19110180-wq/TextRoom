@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="Love sticker">
+  <rect width="160" height="160" rx="24" fill="#be123c"/>
+  <path d="M80 128S31 99 31 61c0-18 14-31 31-31 10 0 17 4 18 11 3-7 11-11 21-11 17 0 29 13 29 31 0 38-50 67-50 67z" fill="#ffe4e6"/>
+  <text x="80" y="92" text-anchor="middle" font-family="Arial, sans-serif" font-weight="900" font-size="24" fill="#be123c">LOVE</text>
+</svg>

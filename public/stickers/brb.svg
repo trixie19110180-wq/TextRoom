@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="BRB sticker">
+  <rect width="160" height="160" rx="24" fill="#9333ea"/>
+  <rect x="34" y="42" width="92" height="70" rx="14" fill="#faf5ff"/>
+  <path d="M52 112l-14 24 38-24z" fill="#faf5ff"/>
+  <text x="80" y="87" text-anchor="middle" font-family="Arial, sans-serif" font-weight="900" font-size="34" fill="#9333ea">BRB</text>
+</svg>

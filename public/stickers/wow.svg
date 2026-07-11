@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="Wow sticker">
+  <rect width="160" height="160" rx="24" fill="#0369a1"/>
+  <circle cx="80" cy="78" r="52" fill="#e0f2fe"/>
+  <circle cx="60" cy="64" r="8" fill="#1f2428"/>
+  <circle cx="100" cy="64" r="8" fill="#1f2428"/>
+  <ellipse cx="80" cy="99" rx="16" ry="22" fill="#1f2428"/>
+  <text x="80" y="144" text-anchor="middle" font-family="Arial, sans-serif" font-weight="900" font-size="28" fill="#fff">WOW</text>
+</svg>

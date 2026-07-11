@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="GG sticker">
+  <rect width="160" height="160" rx="24" fill="#4d7c0f"/>
+  <path d="M42 42h76v76H42z" fill="#ecfccb"/>
+  <path d="M58 58h20v20H58zm24 0h20v20H82zm-24 24h20v20H58zm24 24h20v20H82z" fill="#4d7c0f"/>
+  <text x="80" y="136" text-anchor="middle" font-family="Arial, sans-serif" font-weight="900" font-size="32" fill="#fff">GG</text>
+</svg>

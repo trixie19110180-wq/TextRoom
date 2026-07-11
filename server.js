@@ -1,0 +1,381 @@
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+
+const express = require("express");
+const multer = require("multer");
+const { Server } = require("socket.io");
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+  maxHttpBufferSize: 1e6
+});
+
+const PORT = process.env.PORT || 3000;
+const PUBLIC_DIR = path.join(__dirname, "public");
+const UPLOAD_DIR = path.join(__dirname, "uploads");
+const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 * 1024);
+const MAX_HISTORY = 100;
+const MAX_MESSAGE_LENGTH = 2000;
+const ROOM_PATTERN = /^\d{6}$/;
+const USERNAME_PATTERN = /^[\p{L}\p{N}_ .-]{1,24}$/u;
+
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+const rooms = new Map();
+const history = new Map();
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, done) => done(null, UPLOAD_DIR),
+  filename: (_req, file, done) => {
+    const extension = path.extname(file.originalname || "").slice(0, 24);
+    done(null, `${Date.now()}-${crypto.randomUUID()}${extension}`);
+  }
+});
+
+const upload = multer({
+  storage,
+  limits: {
+    fileSize: MAX_UPLOAD_BYTES
+  }
+});
+
+app.use(express.json());
+app.use(express.static(PUBLIC_DIR));
+app.use("/uploads", express.static(UPLOAD_DIR, {
+  fallthrough: false,
+  immutable: true,
+  maxAge: "1d"
+}));
+
+app.get("/healthz", (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.post("/api/upload", upload.single("file"), (req, res) => {
+  if (!req.file) {
+    res.status(400).json({ error: "No file was uploaded." });
+    return;
+  }
+
+  res.json({
+    id: crypto.randomUUID(),
+    url: `/uploads/${req.file.filename}`,
+    name: req.file.originalname,
+    size: req.file.size,
+    mime: req.file.mimetype || "application/octet-stream",
+    mediaType: getMediaType(req.file.mimetype || "")
+  });
+});
+
+app.use((error, _req, res, next) => {
+  if (!error) {
+    next();
+    return;
+  }
+
+  if (error instanceof multer.MulterError && error.code === "LIMIT_FILE_SIZE") {
+    res.status(413).json({ error: `Uploads are limited to ${formatBytes(MAX_UPLOAD_BYTES)}.` });
+    return;
+  }
+
+  console.error(error);
+  res.status(500).json({ error: "Something went wrong." });
+});
+
+io.on("connection", (socket) => {
+  socket.on("room:join", ({ username, room }, reply) => {
+    const cleanUsername = normalizeUsername(username);
+    const cleanRoom = String(room || "").trim();
+
+    if (!cleanUsername) {
+      sendReply(reply, { ok: false, error: "Use 1-24 letters, numbers, spaces, dots, dashes, or underscores." });
+      return;
+    }
+
+    if (!ROOM_PATTERN.test(cleanRoom)) {
+      sendReply(reply, { ok: false, error: "Room code must be exactly 6 digits." });
+      return;
+    }
+
+    leaveCurrentRoom(socket);
+    socket.data.username = cleanUsername;
+    socket.data.room = cleanRoom;
+    socket.data.color = colorForName(cleanUsername);
+    socket.join(cleanRoom);
+
+    getRoomUsers(cleanRoom).set(socket.id, {
+      id: socket.id,
+      username: cleanUsername,
+      color: socket.data.color
+    });
+
+    const systemMessage = createMessage({
+      type: "system",
+      room: cleanRoom,
+      text: `${cleanUsername} joined the room.`
+    });
+
+    addToHistory(cleanRoom, systemMessage);
+    socket.emit("room:history", getHistory(cleanRoom));
+    io.to(cleanRoom).emit("message:new", systemMessage);
+    emitRoomState(cleanRoom);
+
+    sendReply(reply, { ok: true, room: cleanRoom, username: cleanUsername });
+  });
+
+  socket.on("message:create", (payload, reply) => {
+    const room = socket.data.room;
+    const username = socket.data.username;
+
+    if (!room || !username) {
+      sendReply(reply, { ok: false, error: "Join a room before sending messages." });
+      return;
+    }
+
+    const parsed = parseMessagePayload(payload);
+    if (!parsed.ok) {
+      sendReply(reply, parsed);
+      return;
+    }
+
+    const message = createMessage({
+      ...parsed.message,
+      room,
+      username,
+      userColor: socket.data.color
+    });
+
+    addToHistory(room, message);
+    io.to(room).emit("message:new", message);
+    sendReply(reply, { ok: true });
+  });
+
+  socket.on("typing:update", ({ isTyping }) => {
+    const room = socket.data.room;
+    const username = socket.data.username;
+
+    if (!room || !username) {
+      return;
+    }
+
+    socket.to(room).emit("typing:update", {
+      username,
+      isTyping: Boolean(isTyping)
+    });
+  });
+
+  socket.on("room:leave", () => {
+    leaveCurrentRoom(socket);
+  });
+
+  socket.on("disconnect", () => {
+    leaveCurrentRoom(socket);
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`Chat server listening on http://localhost:${PORT}`);
+});
+
+function normalizeUsername(value) {
+  const username = String(value || "").replace(/\s+/g, " ").trim();
+  if (!USERNAME_PATTERN.test(username)) {
+    return "";
+  }
+  return username;
+}
+
+function getRoomUsers(room) {
+  if (!rooms.has(room)) {
+    rooms.set(room, new Map());
+  }
+  return rooms.get(room);
+}
+
+function getHistory(room) {
+  return history.get(room) || [];
+}
+
+function addToHistory(room, message) {
+  const items = getHistory(room);
+  items.push(message);
+  if (items.length > MAX_HISTORY) {
+    items.splice(0, items.length - MAX_HISTORY);
+  }
+  history.set(room, items);
+}
+
+function emitRoomState(room) {
+  const users = Array.from(getRoomUsers(room).values());
+  io.to(room).emit("room:state", {
+    room,
+    users,
+    count: users.length
+  });
+}
+
+function leaveCurrentRoom(socket) {
+  const room = socket.data.room;
+  const username = socket.data.username;
+
+  if (!room) {
+    return;
+  }
+
+  socket.leave(room);
+  const users = getRoomUsers(room);
+  users.delete(socket.id);
+
+  if (username) {
+    const systemMessage = createMessage({
+      type: "system",
+      room,
+      text: `${username} left the room.`
+    });
+    addToHistory(room, systemMessage);
+    socket.to(room).emit("message:new", systemMessage);
+  }
+
+  emitRoomState(room);
+
+  if (users.size === 0) {
+    rooms.delete(room);
+  }
+
+  socket.data.room = null;
+}
+
+function parseMessagePayload(payload = {}) {
+  const type = String(payload.type || "text");
+
+  if (type === "text") {
+    const text = normalizeText(payload.text);
+    if (!text) {
+      return { ok: false, error: "Write a message first." };
+    }
+    return { ok: true, message: { type, text } };
+  }
+
+  if (type === "sticker") {
+    const sticker = normalizeSticker(payload.sticker);
+    if (!sticker) {
+      return { ok: false, error: "Choose a sticker first." };
+    }
+    return { ok: true, message: { type, sticker } };
+  }
+
+  if (type === "gif") {
+    const gif = normalizeGif(payload.gif);
+    if (!gif) {
+      return { ok: false, error: "Use a valid http or https GIF URL." };
+    }
+    return { ok: true, message: { type, gif } };
+  }
+
+  if (type === "file") {
+    const file = normalizeFile(payload.file);
+    if (!file) {
+      return { ok: false, error: "Upload a file first." };
+    }
+    return { ok: true, message: { type, file } };
+  }
+
+  return { ok: false, error: "Unsupported message type." };
+}
+
+function normalizeText(value) {
+  return String(value || "").replace(/\r/g, "").trim().slice(0, MAX_MESSAGE_LENGTH);
+}
+
+function normalizeSticker(value = {}) {
+  const allowed = new Set(["spark", "wow", "gg", "brb", "fire", "love"]);
+  const id = String(value.id || "").trim();
+  if (!allowed.has(id)) {
+    return null;
+  }
+
+  return {
+    id,
+    label: String(value.label || id).trim().slice(0, 24),
+    url: `/stickers/${id}.svg`
+  };
+}
+
+function normalizeGif(value = {}) {
+  const url = String(value.url || "").trim();
+  try {
+    const parsed = new URL(url);
+    if (!["http:", "https:"].includes(parsed.protocol)) {
+      return null;
+    }
+    return {
+      url: parsed.toString(),
+      title: String(value.title || "GIF").trim().slice(0, 80)
+    };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeFile(value = {}) {
+  const url = String(value.url || "").trim();
+  const name = String(value.name || "file").trim().slice(0, 160);
+  const mime = String(value.mime || "application/octet-stream").trim().slice(0, 100);
+  const mediaType = getMediaType(mime);
+  const size = Number(value.size || 0);
+
+  if (!url.startsWith("/uploads/") || !name) {
+    return null;
+  }
+
+  return {
+    url,
+    name,
+    mime,
+    mediaType,
+    size: Number.isFinite(size) ? size : 0
+  };
+}
+
+function createMessage(message) {
+  return {
+    id: crypto.randomUUID(),
+    createdAt: new Date().toISOString(),
+    ...message
+  };
+}
+
+function colorForName(name) {
+  const palette = ["#0f766e", "#7c3aed", "#c2410c", "#0369a1", "#be123c", "#4d7c0f", "#9333ea", "#b45309"];
+  const hash = crypto.createHash("sha256").update(name).digest();
+  return palette[hash[0] % palette.length];
+}
+
+function getMediaType(mime) {
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+  return "file";
+}
+
+function sendReply(reply, payload) {
+  if (typeof reply === "function") {
+    reply(payload);
+  }
+}
+
+function formatBytes(bytes) {
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+
+  return `${value.toFixed(value >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
