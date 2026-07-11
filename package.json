@@ -1,7 +1,7 @@
 {
   "name": "render-chat-room",
   "version": "1.0.0",
-  "description": "A Render-ready Socket.IO chat room app with six-digit rooms, uploads, emojis, stickers, GIFs, and video sharing.",
+  "description": "A Render-ready Socket.IO chat room app with six-digit rooms, replies, reactions, uploads, emojis, stickers, GIFs, and video sharing.",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
@@ -13,6 +13,8 @@
     "node": ">=20"
   },
   "dependencies": {
+    "emoji-picker-element": "^1.29.1",
+    "emoji-picker-element-data": "^1.8.0",
     "express": "^4.22.2",
     "multer": "^2.2.0",
     "socket.io": "^4.8.3"

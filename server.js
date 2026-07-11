@@ -16,9 +16,12 @@ const io = new Server(server, {
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const UPLOAD_DIR = path.join(__dirname, "uploads");
+const EMOJI_PICKER_DIR = path.join(__dirname, "node_modules", "emoji-picker-element");
+const EMOJI_DATA_DIR = path.join(__dirname, "node_modules", "emoji-picker-element-data");
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 50 * 1024 * 1024);
 const MAX_HISTORY = 100;
 const MAX_MESSAGE_LENGTH = 2000;
+const MAX_REACTION_LENGTH = 24;
 const ROOM_PATTERN = /^\d{6}$/;
 const USERNAME_PATTERN = /^[\p{L}\p{N}_ .-]{1,24}$/u;
 
@@ -44,6 +47,8 @@ const upload = multer({
 
 app.use(express.json());
 app.use(express.static(PUBLIC_DIR));
+app.use("/vendor/emoji-picker-element", express.static(EMOJI_PICKER_DIR));
+app.use("/vendor/emoji-picker-data", express.static(EMOJI_DATA_DIR));
 app.use("/uploads", express.static(UPLOAD_DIR, {
   fallthrough: false,
   immutable: true,
@@ -135,7 +140,7 @@ io.on("connection", (socket) => {
       return;
     }
 
-    const parsed = parseMessagePayload(payload);
+    const parsed = parseMessagePayload(payload, room);
     if (!parsed.ok) {
       sendReply(reply, parsed);
       return;
@@ -144,13 +149,126 @@ io.on("connection", (socket) => {
     const message = createMessage({
       ...parsed.message,
       room,
+      userId: socket.id,
       username,
-      userColor: socket.data.color
+      userColor: socket.data.color,
+      reactions: {}
     });
 
     addToHistory(room, message);
     io.to(room).emit("message:new", message);
     sendReply(reply, { ok: true });
+  });
+
+  socket.on("message:edit", ({ messageId, text }, reply) => {
+    const room = socket.data.room;
+    const username = socket.data.username;
+    const message = findMessage(room, messageId);
+    const cleanText = normalizeText(text);
+
+    if (!room || !username) {
+      sendReply(reply, { ok: false, error: "Join a room before editing messages." });
+      return;
+    }
+
+    if (!message || message.type === "system" || message.deleted) {
+      sendReply(reply, { ok: false, error: "Message is not available." });
+      return;
+    }
+
+    if (!ownsMessage(socket, message)) {
+      sendReply(reply, { ok: false, error: "You can only edit your own messages." });
+      return;
+    }
+
+    if (message.type !== "text") {
+      sendReply(reply, { ok: false, error: "Only text messages can be edited." });
+      return;
+    }
+
+    if (!cleanText) {
+      sendReply(reply, { ok: false, error: "Edited message cannot be empty." });
+      return;
+    }
+
+    message.text = cleanText;
+    message.editedAt = new Date().toISOString();
+    message.updatedAt = message.editedAt;
+    io.to(room).emit("message:updated", message);
+    sendReply(reply, { ok: true });
+  });
+
+  socket.on("message:delete", ({ messageId }, reply) => {
+    const room = socket.data.room;
+    const username = socket.data.username;
+    const message = findMessage(room, messageId);
+
+    if (!room || !username) {
+      sendReply(reply, { ok: false, error: "Join a room before deleting messages." });
+      return;
+    }
+
+    if (!message || message.type === "system" || message.deleted) {
+      sendReply(reply, { ok: false, error: "Message is not available." });
+      return;
+    }
+
+    if (!ownsMessage(socket, message)) {
+      sendReply(reply, { ok: false, error: "You can only delete your own messages." });
+      return;
+    }
+
+    message.deleted = true;
+    message.deletedAt = new Date().toISOString();
+    message.updatedAt = message.deletedAt;
+    message.text = "";
+    message.file = null;
+    message.gif = null;
+    message.sticker = null;
+    message.reactions = {};
+    io.to(room).emit("message:updated", message);
+    sendReply(reply, { ok: true });
+  });
+
+  socket.on("message:react", ({ messageId, emoji }, reply) => {
+    const room = socket.data.room;
+    const username = socket.data.username;
+    const message = findMessage(room, messageId);
+    const cleanEmoji = normalizeReactionEmoji(emoji);
+
+    if (!room || !username) {
+      sendReply(reply, { ok: false, error: "Join a room before reacting." });
+      return;
+    }
+
+    if (!message || message.type === "system" || message.deleted) {
+      sendReply(reply, { ok: false, error: "Message is not available." });
+      return;
+    }
+
+    if (!cleanEmoji) {
+      sendReply(reply, { ok: false, error: "Choose an emoji reaction." });
+      return;
+    }
+
+    const reactions = message.reactions || {};
+    const usernames = new Set(reactions[cleanEmoji] || []);
+    if (usernames.has(username)) {
+      usernames.delete(username);
+    } else {
+      usernames.add(username);
+    }
+
+    if (usernames.size === 0) {
+      delete reactions[cleanEmoji];
+    } else {
+      reactions[cleanEmoji] = Array.from(usernames).sort((a, b) => a.localeCompare(b));
+    }
+
+    message.reactions = reactions;
+    message.updatedAt = new Date().toISOString();
+    io.to(room).emit("message:updated", message);
+    sendReply(reply, { ok: true, reactions: message.reactions });
   });
 
   socket.on("typing:update", ({ isTyping }) => {
@@ -197,6 +315,26 @@ function getRoomUsers(room) {
 
 function getHistory(room) {
   return history.get(room) || [];
+}
+
+function findMessage(room, messageId) {
+  const cleanId = normalizeMessageId(messageId);
+  if (!room || !cleanId) {
+    return null;
+  }
+  return getHistory(room).find((message) => message.id === cleanId) || null;
+}
+
+function ownsMessage(socket, message) {
+  if (!message) {
+    return false;
+  }
+
+  if (message.userId) {
+    return message.userId === socket.id;
+  }
+
+  return message.username === socket.data.username;
 }
 
 function addToHistory(room, message) {
@@ -248,15 +386,20 @@ function leaveCurrentRoom(socket) {
   socket.data.room = null;
 }
 
-function parseMessagePayload(payload = {}) {
+function parseMessagePayload(payload = {}, room) {
   const type = String(payload.type || "text");
+  const replyTo = normalizeReplyTarget(room, payload.replyToId);
+
+  if (payload.replyToId && !replyTo) {
+    return { ok: false, error: "That message is no longer available to reply to." };
+  }
 
   if (type === "text") {
     const text = normalizeText(payload.text);
     if (!text) {
       return { ok: false, error: "Write a message first." };
     }
-    return { ok: true, message: { type, text } };
+    return { ok: true, message: withoutEmptyReply({ type, text, replyTo }) };
   }
 
   if (type === "sticker") {
@@ -264,7 +407,7 @@ function parseMessagePayload(payload = {}) {
     if (!sticker) {
       return { ok: false, error: "Choose a sticker first." };
     }
-    return { ok: true, message: { type, sticker } };
+    return { ok: true, message: withoutEmptyReply({ type, sticker, replyTo }) };
   }
 
   if (type === "gif") {
@@ -272,7 +415,7 @@ function parseMessagePayload(payload = {}) {
     if (!gif) {
       return { ok: false, error: "Use a valid http or https GIF URL." };
     }
-    return { ok: true, message: { type, gif } };
+    return { ok: true, message: withoutEmptyReply({ type, gif, replyTo }) };
   }
 
   if (type === "file") {
@@ -280,7 +423,7 @@ function parseMessagePayload(payload = {}) {
     if (!file) {
       return { ok: false, error: "Upload a file first." };
     }
-    return { ok: true, message: { type, file } };
+    return { ok: true, message: withoutEmptyReply({ type, file, replyTo }) };
   }
 
   return { ok: false, error: "Unsupported message type." };
@@ -288,6 +431,72 @@ function parseMessagePayload(payload = {}) {
 
 function normalizeText(value) {
   return String(value || "").replace(/\r/g, "").trim().slice(0, MAX_MESSAGE_LENGTH);
+}
+
+function normalizeMessageId(value) {
+  const id = String(value || "").trim();
+  if (!id || id.length > 100) {
+    return "";
+  }
+  return id;
+}
+
+function normalizeReplyTarget(room, messageId) {
+  const message = findMessage(room, messageId);
+  if (!message || message.type === "system") {
+    return null;
+  }
+
+  return {
+    id: message.id,
+    username: message.username || "Someone",
+    type: message.type,
+    summary: summarizeMessage(message)
+  };
+}
+
+function summarizeMessage(message) {
+  if (message.deleted) {
+    return "Deleted message";
+  }
+
+  if (message.type === "text") {
+    return String(message.text || "").slice(0, 120);
+  }
+
+  if (message.type === "sticker") {
+    return `${message.sticker?.label || "Sticker"} sticker`;
+  }
+
+  if (message.type === "gif") {
+    return message.gif?.title || "GIF";
+  }
+
+  if (message.type === "file") {
+    return message.file?.name || "File";
+  }
+
+  return "Message";
+}
+
+function withoutEmptyReply(message) {
+  if (!message.replyTo) {
+    delete message.replyTo;
+  }
+  return message;
+}
+
+function normalizeReactionEmoji(value) {
+  const emoji = String(value || "").trim();
+  if (!emoji || emoji.length > MAX_REACTION_LENGTH || /[\r\n\t]/.test(emoji)) {
+    return "";
+  }
+
+  if (!/[\p{Emoji}\p{Extended_Pictographic}]/u.test(emoji)) {
+    return "";
+  }
+
+  return emoji;
 }
 
 function normalizeSticker(value = {}) {

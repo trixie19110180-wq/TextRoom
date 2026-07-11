@@ -5,8 +5,14 @@ const state = {
   room: "",
   typingTimer: null,
   people: [],
-  toolsOpen: false
+  messagesById: new Map(),
+  toolsOpen: false,
+  replyTo: null,
+  reactionTargetId: "",
+  theme: "dark"
 };
+
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
 const stickers = [
   { id: "spark", label: "Spark" },
@@ -17,8 +23,6 @@ const stickers = [
   { id: "love", label: "Love" }
 ];
 
-const emojis = ["😀", "😂", "😍", "😎", "😭", "😤", "😱", "🥳", "👍", "👎", "👏", "🙏", "🔥", "💯", "✨", "🎉", "❤️", "💀", "🤝", "👀", "🍿", "🚀", "✅", "⭐"];
-
 const joinView = document.querySelector("#joinView");
 const chatView = document.querySelector("#chatView");
 const joinForm = document.querySelector("#joinForm");
@@ -28,7 +32,13 @@ const roomInput = document.querySelector("#roomInput");
 const roomCode = document.querySelector("#roomCode");
 const roomUser = document.querySelector("#roomUser");
 const onlinePill = document.querySelector("#onlinePill");
+const peopleButton = document.querySelector("#peopleButton");
+const peopleCountLabel = document.querySelector("#peopleCountLabel");
 const peopleList = document.querySelector("#peopleList");
+const drawerPeopleList = document.querySelector("#drawerPeopleList");
+const peopleDrawer = document.querySelector("#peopleDrawer");
+const peopleBackdrop = document.querySelector("#peopleBackdrop");
+const closePeopleButton = document.querySelector("#closePeopleButton");
 const messages = document.querySelector("#messages");
 const messageForm = document.querySelector("#messageForm");
 const messageInput = document.querySelector("#messageInput");
@@ -36,19 +46,27 @@ const copyRoomButton = document.querySelector("#copyRoomButton");
 const leaveButton = document.querySelector("#leaveButton");
 const toolsButton = document.querySelector("#toolsButton");
 const toolDrawer = document.querySelector("#toolDrawer");
-const emojiGrid = document.querySelector("#emojiGrid");
+const emojiPicker = document.querySelector("#emojiPicker");
 const stickerGrid = document.querySelector("#stickerGrid");
 const gifForm = document.querySelector("#gifForm");
 const gifInput = document.querySelector("#gifInput");
+const photoForm = document.querySelector("#photoForm");
+const photoInput = document.querySelector("#photoInput");
 const uploadForm = document.querySelector("#uploadForm");
 const fileInput = document.querySelector("#fileInput");
 const uploadStatus = document.querySelector("#uploadStatus");
 const typingLine = document.querySelector("#typingLine");
+const replyComposer = document.querySelector("#replyComposer");
+const replyToName = document.querySelector("#replyToName");
+const replyToSummary = document.querySelector("#replyToSummary");
+const cancelReplyButton = document.querySelector("#cancelReplyButton");
+const themeButtons = document.querySelectorAll(".theme-button");
 
 init();
 
 function init() {
-  buildEmojiPicker();
+  applySavedTheme();
+  emojiPicker.dataSource = "/vendor/emoji-picker-data/en/emojibase/data.json";
   buildStickerPicker();
   bindEvents();
   createIcons();
@@ -85,6 +103,8 @@ function bindEvents() {
     }
   });
 
+  messages.addEventListener("click", handleMessageClick);
+
   copyRoomButton.addEventListener("click", async () => {
     await navigator.clipboard.writeText(state.room);
     copyRoomButton.classList.add("copied");
@@ -97,17 +117,43 @@ function bindEvents() {
   });
 
   toolsButton.addEventListener("click", () => {
-    state.toolsOpen = !state.toolsOpen;
-    toolDrawer.classList.toggle("hidden", !state.toolsOpen);
+    state.reactionTargetId = "";
+    toggleTools(!state.toolsOpen);
+  });
+
+  cancelReplyButton.addEventListener("click", clearReplyTarget);
+
+  peopleButton.addEventListener("click", openPeopleDrawer);
+  closePeopleButton.addEventListener("click", closePeopleDrawer);
+  peopleBackdrop.addEventListener("click", closePeopleDrawer);
+
+  themeButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+      setTheme(state.theme === "dark" ? "light" : "dark");
+    });
   });
 
   document.querySelectorAll(".drawer-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
-      document.querySelectorAll(".drawer-tab").forEach((item) => item.classList.remove("active"));
-      document.querySelectorAll(".drawer-panel").forEach((panel) => panel.classList.add("hidden"));
-      tab.classList.add("active");
-      document.querySelector(`#${tab.dataset.panel}`).classList.remove("hidden");
+      activateDrawerPanel(tab.dataset.panel);
     });
+  });
+
+  emojiPicker.addEventListener("emoji-click", (event) => {
+    const emoji = event.detail?.unicode;
+    if (!emoji) {
+      return;
+    }
+
+    if (state.reactionTargetId) {
+      sendReaction(state.reactionTargetId, emoji);
+      state.reactionTargetId = "";
+      showStatus("");
+      toggleTools(false);
+      return;
+    }
+
+    insertIntoMessage(emoji);
   });
 
   gifForm.addEventListener("submit", (event) => {
@@ -115,26 +161,44 @@ function bindEvents() {
     sendGif();
   });
 
+  photoForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    uploadSelectedFile(photoInput, "photo");
+  });
+
   uploadForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    uploadFile();
+    uploadSelectedFile(fileInput, "file");
   });
 
   socket.on("room:history", (items) => {
+    state.messagesById.clear();
     messages.replaceChildren();
-    items.forEach(renderMessage);
+    items.forEach((message) => {
+      state.messagesById.set(message.id, message);
+      messages.append(buildMessageElement(message));
+    });
+    createIcons();
     scrollToLatest();
   });
 
   socket.on("room:state", ({ users, count }) => {
     state.people = users;
     onlinePill.textContent = `${count} online`;
+    peopleCountLabel.textContent = String(count);
     renderPeople();
   });
 
   socket.on("message:new", (message) => {
-    renderMessage(message);
+    state.messagesById.set(message.id, message);
+    messages.append(buildMessageElement(message));
+    createIcons();
     scrollToLatest();
+  });
+
+  socket.on("message:updated", (message) => {
+    state.messagesById.set(message.id, message);
+    replaceRenderedMessage(message);
   });
 
   socket.on("typing:update", ({ username, isTyping }) => {
@@ -182,9 +246,15 @@ function resetToJoin() {
   state.username = "";
   state.room = "";
   state.people = [];
+  state.messagesById.clear();
+  state.replyTo = null;
+  state.reactionTargetId = "";
   messages.replaceChildren();
   peopleList.replaceChildren();
+  drawerPeopleList.replaceChildren();
   typingLine.textContent = "";
+  closePeopleDrawer();
+  clearReplyTarget();
   chatView.classList.add("hidden");
   joinView.classList.remove("hidden");
   usernameInput.focus();
@@ -196,23 +266,26 @@ function sendTextMessage() {
     return;
   }
 
-  socket.emit("message:create", { type: "text", text }, (reply) => {
+  socket.emit("message:create", { type: "text", text, replyToId: state.replyTo?.id }, (reply) => {
     if (!reply?.ok) {
-      showUploadStatus(reply?.error || "Could not send message.", true);
+      showStatus(reply?.error || "Could not send message.", true);
       return;
     }
 
     messageInput.value = "";
     autoResizeTextarea();
+    clearReplyTarget();
     socket.emit("typing:update", { isTyping: false });
   });
 }
 
 function sendSticker(sticker) {
-  socket.emit("message:create", { type: "sticker", sticker }, (reply) => {
+  socket.emit("message:create", { type: "sticker", sticker, replyToId: state.replyTo?.id }, (reply) => {
     if (!reply?.ok) {
-      showUploadStatus(reply?.error || "Could not send sticker.", true);
+      showStatus(reply?.error || "Could not send sticker.", true);
+      return;
     }
+    clearReplyTarget();
   });
 }
 
@@ -222,67 +295,153 @@ function sendGif() {
     return;
   }
 
-  socket.emit("message:create", { type: "gif", gif: { url, title: "GIF" } }, (reply) => {
+  socket.emit("message:create", { type: "gif", gif: { url, title: "GIF" }, replyToId: state.replyTo?.id }, (reply) => {
     if (!reply?.ok) {
-      showUploadStatus(reply?.error || "Could not send GIF.", true);
+      showStatus(reply?.error || "Could not send GIF.", true);
       return;
     }
 
     gifInput.value = "";
+    clearReplyTarget();
   });
 }
 
-async function uploadFile() {
-  const file = fileInput.files?.[0];
+async function uploadSelectedFile(input, kind) {
+  const file = input.files?.[0];
   if (!file) {
-    showUploadStatus("Choose a file first.", true);
+    showStatus(kind === "photo" ? "Choose a photo first." : "Choose a file first.", true);
     return;
   }
 
-  const formData = new FormData();
-  formData.append("file", file);
-  showUploadStatus(`Uploading ${file.name}...`);
+  if (file.size > MAX_UPLOAD_BYTES) {
+    showStatus(`Uploads are limited to ${formatBytes(MAX_UPLOAD_BYTES)}.`, true);
+    return;
+  }
 
   try {
-    const response = await fetch("/api/upload", {
-      method: "POST",
-      body: formData
-    });
-    const result = await response.json();
-
-    if (!response.ok) {
-      throw new Error(result.error || "Upload failed.");
-    }
-
-    socket.emit("message:create", { type: "file", file: result }, (reply) => {
+    const result = await uploadFileWithProgress(file);
+    socket.emit("message:create", { type: "file", file: result, replyToId: state.replyTo?.id }, (reply) => {
       if (!reply?.ok) {
-        showUploadStatus(reply?.error || "Could not send file.", true);
+        showStatus(reply?.error || "Could not send upload.", true);
         return;
       }
 
-      showUploadStatus(`Sent ${file.name}`);
-      fileInput.value = "";
+      showStatus(`Sent ${file.name}`);
+      input.value = "";
+      clearReplyTarget();
     });
   } catch (error) {
-    showUploadStatus(error.message, true);
+    showStatus(error.message, true);
   }
 }
 
-function buildEmojiPicker() {
-  emojis.forEach((emoji) => {
-    const button = document.createElement("button");
-    button.className = "emoji-button";
-    button.type = "button";
-    button.textContent = emoji;
-    button.setAttribute("aria-label", `Insert ${emoji}`);
-    button.addEventListener("click", () => {
-      const nextValue = `${messageInput.value}${emoji}`;
-      messageInput.value = nextValue.slice(0, 2000);
-      messageInput.focus();
-      autoResizeTextarea();
+function uploadFileWithProgress(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const formData = new FormData();
+    formData.append("file", file);
+
+    xhr.open("POST", "/api/upload");
+    xhr.responseType = "json";
+
+    xhr.upload.addEventListener("progress", (event) => {
+      if (!event.lengthComputable) {
+        showStatus(`Uploading ${file.name}...`);
+        return;
+      }
+      const percent = Math.round((event.loaded / event.total) * 100);
+      showStatus(`Uploading ${file.name}: ${percent}%`);
     });
-    emojiGrid.append(button);
+
+    xhr.addEventListener("load", () => {
+      const result = xhr.response || {};
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(result.error || "Upload failed."));
+        return;
+      }
+      resolve(result);
+    });
+
+    xhr.addEventListener("error", () => reject(new Error("Upload failed. Check your connection and try again.")));
+    xhr.addEventListener("abort", () => reject(new Error("Upload was canceled.")));
+    xhr.send(formData);
   });
+}
+
+function sendReaction(messageId, emoji) {
+  socket.emit("message:react", { messageId, emoji }, (reply) => {
+    if (!reply?.ok) {
+      showStatus(reply?.error || "Could not react.", true);
+    }
+  });
+}
+
+function sendEdit(message) {
+  if (!message || message.type !== "text" || message.deleted) {
+    return;
+  }
+
+  const nextText = window.prompt("Edit message", message.text || "");
+  if (nextText === null) {
+    return;
+  }
+
+  socket.emit("message:edit", { messageId: message.id, text: nextText }, (reply) => {
+    if (!reply?.ok) {
+      showStatus(reply?.error || "Could not edit message.", true);
+    }
+  });
+}
+
+function sendDelete(messageId) {
+  if (!window.confirm("Delete this message?")) {
+    return;
+  }
+
+  socket.emit("message:delete", { messageId }, (reply) => {
+    if (!reply?.ok) {
+      showStatus(reply?.error || "Could not delete message.", true);
+    }
+  });
+}
+
+function handleMessageClick(event) {
+  const button = event.target.closest("button[data-action]");
+  if (!button) {
+    return;
+  }
+
+  const item = button.closest("[data-message-id]");
+  const messageId = item?.dataset.messageId;
+  const message = state.messagesById.get(messageId);
+  if (!message) {
+    return;
+  }
+
+  const action = button.dataset.action;
+
+  if (action === "reply") {
+    setReplyTarget(message);
+  }
+
+  if (action === "react") {
+    state.reactionTargetId = message.id;
+    toggleTools(true);
+    activateDrawerPanel("emojiPanel");
+    showStatus("Choose an emoji to react.");
+  }
+
+  if (action === "quick-react") {
+    sendReaction(message.id, button.dataset.emoji);
+  }
+
+  if (action === "edit") {
+    sendEdit(message);
+  }
+
+  if (action === "delete") {
+    sendDelete(message.id);
+  }
 }
 
 function buildStickerPicker() {
@@ -301,31 +460,37 @@ function buildStickerPicker() {
 }
 
 function renderPeople() {
-  peopleList.replaceChildren();
+  const lists = [peopleList, drawerPeopleList];
+  lists.forEach((list) => list.replaceChildren());
+
   state.people.forEach((person) => {
-    const row = document.createElement("div");
-    const avatar = document.createElement("div");
-    const name = document.createElement("div");
-
-    row.className = "person";
-    avatar.className = "avatar";
-    avatar.style.background = person.color;
-    avatar.textContent = person.username.slice(0, 1).toUpperCase();
-    name.className = "person-name";
-    name.textContent = person.username;
-
-    row.append(avatar, name);
-    peopleList.append(row);
+    lists.forEach((list) => list.append(buildPersonElement(person)));
   });
 }
 
-function renderMessage(message) {
+function buildPersonElement(person) {
+  const row = document.createElement("div");
+  const avatar = document.createElement("div");
+  const name = document.createElement("div");
+
+  row.className = "person";
+  avatar.className = "avatar";
+  avatar.style.background = person.color;
+  avatar.textContent = person.username.slice(0, 1).toUpperCase();
+  name.className = "person-name";
+  name.textContent = person.username;
+
+  row.append(avatar, name);
+  return row;
+}
+
+function buildMessageElement(message) {
   if (message.type === "system") {
     const item = document.createElement("div");
     item.className = "message system";
+    item.dataset.messageId = message.id;
     item.textContent = message.text;
-    messages.append(item);
-    return;
+    return item;
   }
 
   const item = document.createElement("article");
@@ -334,17 +499,56 @@ function renderMessage(message) {
   const name = document.createElement("span");
   const time = document.createElement("time");
 
-  item.className = `message${message.username === state.username ? " own" : ""}`;
+  item.className = `message${isOwnMessage(message) ? " own" : ""}${message.deleted ? " deleted" : ""}`;
+  item.dataset.messageId = message.id;
   meta.className = "message-meta";
   bubble.className = "message-bubble";
+
   name.textContent = message.username;
   name.style.color = message.userColor || "inherit";
   time.textContent = formatTime(message.createdAt);
   time.dateTime = message.createdAt;
   meta.append(name, time);
 
+  if (message.editedAt && !message.deleted) {
+    const edited = document.createElement("span");
+    edited.textContent = "edited";
+    meta.append(edited);
+  }
+
+  if (message.deleted) {
+    bubble.classList.add("deleted-bubble");
+    bubble.textContent = "Message deleted";
+    item.append(meta, bubble);
+    return item;
+  }
+
+  if (message.replyTo) {
+    bubble.append(buildReplyPreview(message.replyTo));
+  }
+
+  bubble.append(buildMessageContent(message));
+  item.append(meta, bubble, buildReactions(message), buildMessageActions(message));
+  return item;
+}
+
+function buildReplyPreview(replyTo) {
+  const preview = document.createElement("div");
+  const name = document.createElement("span");
+  const summary = document.createElement("p");
+
+  preview.className = "reply-preview";
+  name.textContent = replyTo.username;
+  summary.textContent = replyTo.summary;
+  preview.append(name, summary);
+  return preview;
+}
+
+function buildMessageContent(message) {
   if (message.type === "text") {
-    bubble.textContent = message.text;
+    const text = document.createElement("div");
+    text.textContent = message.text;
+    return text;
   }
 
   if (message.type === "sticker") {
@@ -352,7 +556,7 @@ function renderMessage(message) {
     image.className = "sticker-message";
     image.src = message.sticker.url;
     image.alt = `${message.sticker.label} sticker`;
-    bubble.append(image);
+    return image;
   }
 
   if (message.type === "gif") {
@@ -363,15 +567,62 @@ function renderMessage(message) {
     image.alt = message.gif.title || "GIF";
     image.loading = "lazy";
     wrapper.append(image);
-    bubble.append(wrapper);
+    return wrapper;
   }
 
   if (message.type === "file") {
-    bubble.append(renderFile(message.file));
+    return renderFile(message.file);
   }
 
-  item.append(meta, bubble);
-  messages.append(item);
+  return document.createTextNode("");
+}
+
+function buildMessageActions(message) {
+  const actions = document.createElement("div");
+  actions.className = "message-actions";
+  actions.append(
+    actionButton("reply", "Reply", "reply"),
+    actionButton("react", "React", "smile-plus")
+  );
+
+  if (isOwnMessage(message) && message.type === "text") {
+    actions.append(actionButton("edit", "Edit", "pencil"));
+  }
+
+  if (isOwnMessage(message)) {
+    actions.append(actionButton("delete", "Delete", "trash-2", "danger"));
+  }
+
+  return actions;
+}
+
+function actionButton(action, label, icon, extraClass = "") {
+  const button = document.createElement("button");
+  button.className = `mini-action ${extraClass}`.trim();
+  button.type = "button";
+  button.dataset.action = action;
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.innerHTML = `<i data-lucide="${icon}" aria-hidden="true"></i>`;
+  return button;
+}
+
+function buildReactions(message) {
+  const reactions = document.createElement("div");
+  reactions.className = "reaction-row";
+
+  Object.entries(message.reactions || {}).forEach(([emoji, users]) => {
+    const button = document.createElement("button");
+    button.className = users.includes(state.username) ? "reaction-chip active" : "reaction-chip";
+    button.type = "button";
+    button.dataset.action = "quick-react";
+    button.dataset.emoji = emoji;
+    button.title = users.join(", ");
+    button.textContent = `${emoji} ${users.length}`;
+    reactions.append(button);
+  });
+
+  return reactions;
 }
 
 function renderFile(file) {
@@ -416,9 +667,112 @@ function renderFile(file) {
   return wrapper;
 }
 
-function showUploadStatus(message, isError = false) {
+function isOwnMessage(message) {
+  if (message.userId) {
+    return message.userId === socket.id;
+  }
+  return message.username === state.username;
+}
+
+function replaceRenderedMessage(message) {
+  const current = messages.querySelector(`[data-message-id="${message.id}"]`);
+  if (!current) {
+    messages.append(buildMessageElement(message));
+  } else {
+    current.replaceWith(buildMessageElement(message));
+  }
+  createIcons();
+}
+
+function setReplyTarget(message) {
+  if (!message || message.deleted || message.type === "system") {
+    return;
+  }
+
+  state.replyTo = {
+    id: message.id,
+    username: message.username,
+    summary: summarizeMessage(message)
+  };
+  replyToName.textContent = `Replying to ${message.username}`;
+  replyToSummary.textContent = state.replyTo.summary;
+  replyComposer.classList.remove("hidden");
+  messageInput.focus();
+}
+
+function clearReplyTarget() {
+  state.replyTo = null;
+  replyToName.textContent = "";
+  replyToSummary.textContent = "";
+  replyComposer.classList.add("hidden");
+}
+
+function summarizeMessage(message) {
+  if (message.type === "text") {
+    return message.text || "Message";
+  }
+  if (message.type === "sticker") {
+    return `${message.sticker?.label || "Sticker"} sticker`;
+  }
+  if (message.type === "gif") {
+    return message.gif?.title || "GIF";
+  }
+  if (message.type === "file") {
+    return message.file?.name || "File";
+  }
+  return "Message";
+}
+
+function insertIntoMessage(text) {
+  const start = messageInput.selectionStart ?? messageInput.value.length;
+  const end = messageInput.selectionEnd ?? messageInput.value.length;
+  const next = `${messageInput.value.slice(0, start)}${text}${messageInput.value.slice(end)}`.slice(0, 2000);
+  messageInput.value = next;
+  messageInput.selectionStart = start + text.length;
+  messageInput.selectionEnd = start + text.length;
+  messageInput.focus();
+  autoResizeTextarea();
+}
+
+function toggleTools(isOpen) {
+  state.toolsOpen = isOpen;
+  toolDrawer.classList.toggle("hidden", !isOpen);
+}
+
+function activateDrawerPanel(panelId) {
+  document.querySelectorAll(".drawer-tab").forEach((item) => {
+    item.classList.toggle("active", item.dataset.panel === panelId);
+  });
+  document.querySelectorAll(".drawer-panel").forEach((panel) => {
+    panel.classList.toggle("hidden", panel.id !== panelId);
+  });
+}
+
+function openPeopleDrawer() {
+  peopleDrawer.classList.remove("hidden");
+  peopleBackdrop.classList.remove("hidden");
+}
+
+function closePeopleDrawer() {
+  peopleDrawer.classList.add("hidden");
+  peopleBackdrop.classList.add("hidden");
+}
+
+function applySavedTheme() {
+  const saved = localStorage.getItem("textroom-theme");
+  setTheme(saved === "light" ? "light" : "dark");
+}
+
+function setTheme(theme) {
+  state.theme = theme;
+  document.body.dataset.theme = theme;
+  document.querySelector("meta[name='theme-color']").setAttribute("content", theme === "dark" ? "#050505" : "#ffffff");
+  localStorage.setItem("textroom-theme", theme);
+}
+
+function showStatus(message, isError = false) {
   uploadStatus.textContent = message;
-  uploadStatus.style.color = isError ? "#be123c" : "";
+  uploadStatus.style.color = isError ? "var(--danger)" : "";
 }
 
 function autoResizeTextarea() {

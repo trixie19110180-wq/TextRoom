@@ -5,10 +5,16 @@ A GitHub- and Render-ready chat room app with:
 - username setup
 - exact six-digit room codes
 - real-time messages with Socket.IO
-- emoji picker
+- black/white theme toggle with black as the default
+- full searchable emoji picker
+- emoji reactions on messages
+- replies
+- edit and delete for your own text messages
+- people drawer/sidebar so online users are always quick to find
 - built-in sticker pack
 - GIF URL sharing
-- file, image, audio, GIF, and video uploads with previews
+- separate photo uploads
+- file, image, audio, GIF, and video uploads with previews and progress feedback
 
 ## Run locally
 

@@ -3,11 +3,11 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f6f2ea">
+    <meta name="theme-color" content="#050505">
     <title>Six Chat</title>
     <link rel="stylesheet" href="/styles.css">
   </head>
-  <body>
+  <body data-theme="dark">
     <main class="app-shell">
       <section class="join-view" id="joinView" aria-label="Join chat room">
         <div class="brand-panel">
@@ -16,6 +16,9 @@
             <h1>Six Chat</h1>
             <p>Private rooms by six-digit code</p>
           </div>
+          <button class="icon-button theme-button" type="button" aria-label="Switch theme" title="Switch theme">
+            <i data-lucide="sun-moon" aria-hidden="true"></i>
+          </button>
         </div>
 
         <form class="join-form" id="joinForm">
@@ -42,7 +45,13 @@
             <span class="room-user" id="roomUser">Username</span>
           </div>
           <div class="room-actions">
-            <span class="online-pill" id="onlinePill">0 online</span>
+            <button class="online-pill" id="peopleButton" type="button">
+              <i data-lucide="users" aria-hidden="true"></i>
+              <span id="onlinePill">0 online</span>
+            </button>
+            <button class="icon-button theme-button" type="button" aria-label="Switch theme" title="Switch theme">
+              <i data-lucide="sun-moon" aria-hidden="true"></i>
+            </button>
             <button class="icon-button" id="copyRoomButton" type="button" aria-label="Copy room code" title="Copy room code">
               <i data-lucide="copy" aria-hidden="true"></i>
             </button>
@@ -54,7 +63,10 @@
 
         <div class="chat-grid">
           <aside class="people-panel" aria-label="People online">
-            <h2>People</h2>
+            <div class="people-heading">
+              <h2>People</h2>
+              <span id="peopleCountLabel">0</span>
+            </div>
             <div class="people-list" id="peopleList"></div>
           </aside>
 
@@ -67,11 +79,12 @@
                 <button class="drawer-tab active" data-panel="emojiPanel" type="button">Emoji</button>
                 <button class="drawer-tab" data-panel="stickerPanel" type="button">Stickers</button>
                 <button class="drawer-tab" data-panel="gifPanel" type="button">GIF</button>
+                <button class="drawer-tab" data-panel="photoPanel" type="button">Photo</button>
                 <button class="drawer-tab" data-panel="filePanel" type="button">Files</button>
               </div>
 
               <div class="drawer-panel" id="emojiPanel">
-                <div class="emoji-grid" id="emojiGrid"></div>
+                <emoji-picker id="emojiPicker" data-source="/vendor/emoji-picker-data/en/emojibase/data.json"></emoji-picker>
               </div>
 
               <div class="drawer-panel hidden" id="stickerPanel">
@@ -85,6 +98,13 @@
                 </form>
               </div>
 
+              <div class="drawer-panel hidden" id="photoPanel">
+                <form class="inline-form" id="photoForm">
+                  <input id="photoInput" type="file" accept="image/*">
+                  <button class="secondary-button" type="submit">Send Photo</button>
+                </form>
+              </div>
+
               <div class="drawer-panel hidden" id="filePanel">
                 <form class="inline-form" id="uploadForm">
                   <input id="fileInput" type="file" accept="image/*,video/*,audio/*,.pdf,.zip,.txt,.doc,.docx,.ppt,.pptx,.xls,.xlsx">
@@ -94,22 +114,45 @@
               </div>
             </div>
 
-            <form class="composer" id="messageForm">
-              <button class="icon-button" id="toolsButton" type="button" aria-label="Open message tools" title="Open message tools">
-                <i data-lucide="plus" aria-hidden="true"></i>
-              </button>
-              <textarea id="messageInput" rows="1" maxlength="2000" placeholder="Message"></textarea>
-              <button class="primary-icon-button" type="submit" aria-label="Send message" title="Send message">
-                <i data-lucide="send" aria-hidden="true"></i>
-              </button>
-            </form>
+            <div class="composer-wrap">
+              <div class="reply-composer hidden" id="replyComposer">
+                <div>
+                  <span id="replyToName"></span>
+                  <p id="replyToSummary"></p>
+                </div>
+                <button class="icon-button compact" id="cancelReplyButton" type="button" aria-label="Cancel reply" title="Cancel reply">
+                  <i data-lucide="x" aria-hidden="true"></i>
+                </button>
+              </div>
+              <form class="composer" id="messageForm">
+                <button class="icon-button" id="toolsButton" type="button" aria-label="Open message tools" title="Open message tools">
+                  <i data-lucide="plus" aria-hidden="true"></i>
+                </button>
+                <textarea id="messageInput" rows="1" maxlength="2000" placeholder="Message"></textarea>
+                <button class="primary-icon-button" type="submit" aria-label="Send message" title="Send message">
+                  <i data-lucide="send" aria-hidden="true"></i>
+                </button>
+              </form>
+            </div>
           </section>
         </div>
+
+        <div class="people-backdrop hidden" id="peopleBackdrop"></div>
+        <aside class="people-drawer hidden" id="peopleDrawer" aria-label="People online">
+          <div class="people-drawer-head">
+            <h2>People Online</h2>
+            <button class="icon-button compact" id="closePeopleButton" type="button" aria-label="Close people list" title="Close people list">
+              <i data-lucide="x" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div class="people-list" id="drawerPeopleList"></div>
+        </aside>
       </section>
     </main>
 
     <script src="/socket.io/socket.io.js"></script>
     <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+    <script type="module" src="/vendor/emoji-picker-element/index.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>
